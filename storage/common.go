@@ -118,6 +118,9 @@ const (
 
 	// AppTypeVLO defines a universal storage identifier for CNC-VLO
 	AppTypeVLO = "vlo"
+
+	// AppTypeAIDetector defines a universal storage identifier for AI-Detector
+	AppTypeAIDetector = "ai-detector"
 )
 
 // MapAppTypeToIndex maps a provided application type to

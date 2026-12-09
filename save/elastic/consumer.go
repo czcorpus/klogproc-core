@@ -135,6 +135,10 @@ func RunOnTheFlyWriteConsumer(ctx context.Context, conf *ConnectionConf, incomin
 
 // ----
 
+// rescueSem limits the number of concurrently running rescue (re-insert)
+// operations so they do not put even more load to an already struggling ES.
+var rescueSem = make(chan struct{}, 1)
+
 // RunWriteConsumer reads incoming records from incomingData channel and writes them
 // chunk by chunk. Once the channel is closed, the rest of items in buffer is writtten
 // and the consumer finishes.
@@ -205,11 +209,19 @@ func RunWriteConsumer(ctx context.Context, appType string, conf *ConnectionConf,
 						esErr = BulkWriteRequest(ctx, data[:i+1], appType, conf)
 						chunkPosition.Written = true
 						if esErr != nil {
-							dataCopy := make([][]byte, len(data[:i+1]))
+							// the snapshot must be created synchronously as the `data` buffer
+							// is reused for next chunks right after this block
+							snapshot := make([][]byte, i)
+							copy(snapshot, data[:i])
+							log.Warn().Err(esErr).Msg("due to inserting error, klogproc will try to insert the chunk again")
 							go func() {
-								log.Warn().Err(esErr).Msg("due to inserting error, klogproc will try to insert smaller chunks")
-								copy(dataCopy, data[:i+1])
-								WriteBulkWithError(ctx, dataCopy, appType, conf)
+								select {
+								case rescueSem <- struct{}{}:
+								case <-ctx.Done():
+									return
+								}
+								defer func() { <-rescueSem }()
+								WriteBulkWithError(ctx, snapshot, appType, conf)
 							}()
 						}
 						confirmMsg := save.ConfirmMsg{

@@ -5,7 +5,6 @@ go 1.25.5
 require (
 	github.com/czcorpus/cnc-gokit v0.19.0
 	github.com/google/uuid v1.3.0
-	github.com/kelindar/dbscan v0.0.1
 	github.com/rs/zerolog v1.31.0
 	github.com/stretchr/testify v1.9.0
 	github.com/yuin/gopher-lua v1.1.1

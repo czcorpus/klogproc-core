@@ -81,7 +81,12 @@ func (analyzer *ClusteringAnalyzer[T]) Preprocess(
 	if rec.GetTime().Sub(clusterLastCheck) > ci {
 		items := make([]storage.InputRecord, 0, prevRecs.NumOfRecords(clusteringID))
 		prevRecs.ForEach(clusteringID, func(item storage.InputRecord) {
-			items = append(items, item)
+			// Records representing already found clusters are returned
+			// from Preprocess and thus added back to the buffer by the
+			// log processor. They must not be clustered again.
+			if item.ClusterSize() == 0 {
+				items = append(items, item)
+			}
 		})
 		if len(items) > 0 {
 			clustered := clustering.Analyze(
@@ -101,7 +106,9 @@ func (analyzer *ClusteringAnalyzer[T]) Preprocess(
 			if len(clustered) > 0 {
 				prevRecs.RemoveAnalyzedRecords(clusteringID, rec.GetTime())
 				prevRecs.ConfirmRecordCheck(rec)
-				return clustered
+				// the current record is not part of the analyzed window
+				// so we must keep it (it will be added to the buffer)
+				return append(clustered, rec)
 			}
 		}
 	}

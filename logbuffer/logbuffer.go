@@ -66,8 +66,11 @@ type PrevRecords[T Storable, U SerializableState] struct {
 
 	storageDirPath string
 
-	// logFilePath refers to the log file that this buffer assists in processing
-	logFilePath string
+	// stateID uniquely identifies the buffer's persistent state (the state
+	// file name is derived from it). Please note that a single log file can be
+	// processed by multiple readers (apps), each with its own buffer, so a plain
+	// file path is not a sufficient ID in general.
+	stateID string
 
 	data     map[string]*collections.CircularList[T]
 	dataLock sync.RWMutex
@@ -203,12 +206,15 @@ func (st *PrevRecords[T, U]) TotalForEach(fn func(item T)) {
 	}
 }
 
-// NewStorage is a recommended factory for creating `Storage`
+// NewStorage is a recommended factory for creating `Storage`.
+// The stateID must uniquely identify the buffer among all the buffers sharing
+// the same storageDirPath (e.g. a shared buffer ID or "appType@logFilePath")
+// as the state file name is derived from it.
 func NewStorage[T Storable, U SerializableState](
 	bufferConf *BufferConf,
 	worklogReset bool,
 	storageDirPath string,
-	analyzedLogFilePath string,
+	stateID string,
 	stateDataFactory func() U,
 ) *PrevRecords[T, U] {
 	if storageDirPath == "" {
@@ -219,7 +225,7 @@ func NewStorage[T Storable, U SerializableState](
 		conf:             bufferConf,
 		lastChecks:       make(map[string]time.Time),
 		storageDirPath:   storageDirPath,
-		logFilePath:      analyzedLogFilePath,
+		stateID:          stateID,
 		stateWriting:     make(chan U),
 		stateDataFactory: stateDataFactory,
 	}

@@ -121,6 +121,10 @@ const (
 
 	// AppTypeAIDetector defines a universal storage identifier for AI-Detector
 	AppTypeAIDetector = "ai-detector"
+
+	// AppTypeTimeline defines a universal storage identifier for Timeline
+	// (a Shiny app whose usage is derived from MQuery logs)
+	AppTypeTimeline = "timeline"
 )
 
 // MapAppTypeToIndex maps a provided application type to

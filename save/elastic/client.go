@@ -19,7 +19,10 @@ package elastic
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
+	"net"
+	"os"
 	"time"
 
 	"github.com/rs/zerolog/log"
@@ -38,6 +41,20 @@ type ESImportFailHandler interface {
 
 // ----
 
+// explodeLeafPairs is the max. number of (meta, doc) pairs
+// WriteBulkWithError sends in a single request when exploding
+// a failed chunk.
+const explodeLeafPairs = 5
+
+// note: pauses are variables to allow faster unit tests
+var (
+	explodeSplitPause   = 2 * time.Second
+	transportRetryPause = 5 * time.Second
+)
+
+// BulkWriteRequest sends data to ES bulk API. The data is expected to be
+// a list of alternating (meta, doc) lines, optionally terminated by
+// a single newline element.
 func BulkWriteRequest(ctx context.Context, data [][]byte, appType string, esconf *ConnectionConf) error {
 	esclient := NewClient(esconf, appType)
 	q := bytes.Join(data, []byte("\n"))
@@ -45,36 +62,90 @@ func BulkWriteRequest(ctx context.Context, data [][]byte, appType string, esconf
 	if err != nil {
 		return fmt.Errorf("failed to push log chunk: %w", err)
 	}
-	log.Debug().Msgf("Inserted chunk of %d items to ElasticSearch", (len(data)-1)/2)
+	log.Debug().Msgf("Inserted chunk of %d items to ElasticSearch", len(data)/2)
 	return nil
 }
 
+// isTransportError tells whether err is a network/timeout related
+// error (i.e. not an error reported by ES for the request data).
+func isTransportError(err error) bool {
+	var netErr net.Error
+	return errors.As(err, &netErr) ||
+		errors.Is(err, context.DeadlineExceeded) ||
+		errors.Is(err, os.ErrDeadlineExceeded)
+}
+
+// sleepCtx waits for the duration d or until ctx is cancelled.
+// It returns false in case the context has been cancelled.
+func sleepCtx(ctx context.Context, d time.Duration) bool {
+	select {
+	case <-ctx.Done():
+		return false
+	case <-time.After(d):
+		return true
+	}
+}
+
+// writePairs writes (meta, doc) pairs (without the trailing newline)
+func writePairs(ctx context.Context, pairs [][]byte, appType string, esconf *ConnectionConf) error {
+	req := make([][]byte, len(pairs), len(pairs)+1)
+	copy(req, pairs)
+	req = append(req, []byte("\n"))
+	return BulkWriteRequest(ctx, req, appType, esconf)
+}
+
 // WriteBulkWithError is used for data where at least one error is expected.
-// It splits data into two halfs and tries to insert them independently.
-// Then it works recursively until chunks are inserted all small enough to
-// stop. This allows for not dropping a whole chunk because of a single error
-// (or few errors). The action itself is not recoverable so in case it fails
-// from any reason, the items we wanted to write are definitely lost.
+// The data must be a list of alternating (meta, doc) lines. A trailing
+// newline element (as used by BulkWriteRequest) is tolerated and removed.
+//
+// In case of a transport error (e.g. timeout), splitting the data would not help
+// and would only put more load on the ES server, so the whole chunk is retried
+// once after a pause.
+// In case of an error reported by ES, data are split into two halfs (respecting
+// the (meta, doc) pairs) and inserted independently. Then it works recursively
+// until chunks are small enough to stop. This allows for not dropping a whole chunk
+// because of a single error (or few errors). The action itself is not recoverable
+// so in case it fails from any reason, the items we wanted to write are definitely lost.
 func WriteBulkWithError(ctx context.Context, data [][]byte, appType string, esconf *ConnectionConf) {
-	if len(data) <= 10 {
-		data = append(data, []byte("\n"))
-		if err := BulkWriteRequest(ctx, data, appType, esconf); err != nil {
-			log.Error().Err(err).Int("chunkSize", len(data)).Msg("failed to insert exploded chunk")
+	if len(data)%2 == 1 { // => original chunk with newline at the end
+		data = data[:len(data)-1]
+	}
+	if len(data) == 0 {
+		return
+	}
+	if !sleepCtx(ctx, transportRetryPause) {
+		return
+	}
+	err := writePairs(ctx, data, appType, esconf)
+	if err == nil {
+		log.Info().Int("numItems", len(data)/2).Msg("successfully inserted previously failed chunk")
+		return
+	}
+	if isTransportError(err) {
+		log.Error().Err(err).Int("numItems", len(data)/2).Msg("failed to insert chunk (transport error), items lost")
+		return
+	}
+	explodeChunk(ctx, data, appType, esconf)
+}
+
+func explodeChunk(ctx context.Context, pairs [][]byte, appType string, esconf *ConnectionConf) {
+	if ctx.Err() != nil {
+		return
+	}
+	if len(pairs) <= explodeLeafPairs*2 {
+		if err := writePairs(ctx, pairs, appType, esconf); err != nil {
+			log.Error().Err(err).Int("numItems", len(pairs)/2).Msg("failed to insert exploded chunk")
 
 		} else {
-			log.Info().Int("chunkSize", len(data)).Msg("successfully inserted exploded chunk ")
+			log.Info().Int("numItems", len(pairs)/2).Msg("successfully inserted exploded chunk")
 		}
-
-	} else {
-		if len(data)%2 == 1 { // => original chunk with newline at the end
-			data = data[:len(data)-1]
+		return
+	}
+	split := (len(pairs) / 4) * 2 // must be even to keep (meta, doc) pairs together
+	for _, part := range [][][]byte{pairs[:split], pairs[split:]} {
+		if !sleepCtx(ctx, explodeSplitPause) {
+			return
 		}
-		split := len(data) / 2
-		data1 := data[:split]
-		time.Sleep(2 * time.Second)
-		WriteBulkWithError(ctx, data1, appType, esconf)
-		data2 := data[split:]
-		time.Sleep(2 * time.Second)
-		WriteBulkWithError(ctx, data2, appType, esconf)
+		explodeChunk(ctx, part, appType, esconf)
 	}
 }

@@ -30,7 +30,7 @@ import (
 
 func (st *PrevRecords[T, U]) mkStorageFileName() string {
 	h := fnv.New32a()
-	h.Write([]byte(st.logFilePath))
+	h.Write([]byte(st.stateID))
 	return fmt.Sprintf("%x.json", h.Sum32())
 }
 

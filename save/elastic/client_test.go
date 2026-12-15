@@ -311,3 +311,50 @@ func TestRunWriteConsumerRescueUsesOwnSnapshot(t *testing.T) {
 		assert.Equal(t, 1, cnt, "record %s inserted more than once", id)
 	}
 }
+
+// TestRunWriteConsumerFlushesPartialChunk tests that records which do not
+// fill a whole chunk (PushChunkSize) are written and confirmed once
+// the incoming channel is closed (this is how each tail check ends).
+func TestRunWriteConsumerFlushesPartialChunk(t *testing.T) {
+	fastPauses(t)
+	for _, numRecs := range []int{1, 2, 4, 5} { // PushChunkSize is 3
+		t.Run(fmt.Sprintf("numRecs=%d", numRecs), func(t *testing.T) {
+			fes := newFakeES(t)
+			srv := httptest.NewServer(fes)
+			defer srv.Close()
+
+			incoming := make(chan *storage.BoundOutputRecord)
+			confirm := RunWriteConsumer(context.Background(), "kontext", newTestConf(srv.URL), incoming)
+			var confirmed []storage.LogRange
+			done := make(chan struct{})
+			go func() {
+				for msg := range confirm {
+					assert.NoError(t, msg.Error)
+					assert.Equal(t, "/tmp/test.log", msg.FilePath)
+					confirmed = append(confirmed, msg.Position)
+				}
+				close(done)
+			}()
+			for i := 0; i < numRecs; i++ {
+				incoming <- &storage.BoundOutputRecord{
+					Rec:      &testOutRec{id: testID(i)},
+					FilePos:  storage.LogRange{SeekStart: int64(i), SeekEnd: int64(i + 1)},
+					FilePath: "/tmp/test.log",
+				}
+			}
+			close(incoming)
+
+			select {
+			case <-done:
+			case <-time.After(5 * time.Second):
+				t.Fatal("confirm channel not closed")
+			}
+			assert.Equal(t, allIDsExcept(numRecs), fes.insertedIDs())
+			if assert.NotEmpty(t, confirmed) {
+				last := confirmed[len(confirmed)-1]
+				assert.Equal(t, int64(numRecs), last.SeekEnd)
+				assert.True(t, last.Written)
+			}
+		})
+	}
+}

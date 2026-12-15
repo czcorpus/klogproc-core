@@ -171,10 +171,13 @@ func RunWriteConsumer(ctx context.Context, appType string, conf *ConnectionConf,
 
 			for {
 				select {
-				case rec, ok := <-incomingData:
+				case r, ok := <-incomingData:
 					if !ok {
 						return
 					}
+					// note: `rec` must be the outer variable (no shadowing) as the deferred
+					// function needs it to write and confirm the last (partial) chunk
+					rec = r
 					if chunkPosition == nil {
 						chunkPosition = &rec.FilePos
 					}

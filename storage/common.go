@@ -125,6 +125,9 @@ const (
 	// AppTypeTimeline defines a universal storage identifier for Timeline
 	// (a Shiny app whose usage is derived from MQuery logs)
 	AppTypeTimeline = "timeline"
+
+	// AppTypeAlpha defines a universal storage identifier for Alpha
+	AppTypeAlpha = "alpha"
 )
 
 // MapAppTypeToIndex maps a provided application type to
